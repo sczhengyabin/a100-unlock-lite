@@ -18,7 +18,10 @@ silently mislead the person you are working for.
    neither do you. Nothing in this repository needs it.
 2. **Never touch InfoROM.** The ECC counters are invisible because this card's
    InfoROM has no A100 EEN object. Grafting one buys visibility only; it is out
-   of scope and it is how cards get bricked.
+   of scope and it is how cards get bricked. The one exception is
+   `tools/inforom/patch_inforom.py` run deliberately by an operator who read
+   [`docs/INFOROM.md`](docs/INFOROM.md) — an agent must not run it without an
+   explicit owner instruction.
 3. **Never widen the target list to a device-id wildcard to "make it work".**
    `--targets detect` emits full BDFs on purpose: a `10de:20b5` wildcard would
    silently unlock a third card added later. If detection finds nothing, the
@@ -322,3 +325,4 @@ Style: the CLI, library, installer, remover, tests and all documentation are
 | `docs/FEATURES.md` | per-feature register recipes and why |
 | `docs/ARCHITECTURE.md` | two layers, transaction stages, runtime gating |
 | `docs/BUILD-ON-TARGET.md` | building on the target, firmware extraction |
+| `docs/INFOROM.md` | EEN provisioning for ECC visibility (`tools/inforom/`); optional, out of the module's scope |

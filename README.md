@@ -44,6 +44,8 @@ Two things that surprise people:
   (`hbm_ecc=1`, and a full 80 GiB scrub runs), but this card's InfoROM has no
   A100 EEN object, so the driver's ECC query returns `NOT_SUPPORTED`. Keep
   `ecc=2` anyway: protection runs whether or not the counters are visible.
+  If you want counters instead of `N/A`, the EEN object can be provisioned
+  with a persistent InfoROM write — see [`docs/INFOROM.md`](docs/INFOROM.md).
 
 ## What your card must be
 
