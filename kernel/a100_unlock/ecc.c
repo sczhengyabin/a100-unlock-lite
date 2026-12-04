@@ -132,10 +132,16 @@ static int scrub_read(struct device *dev, void __iomem *bar, u32 offset, u32 *va
 
 /* The scrubber is independent of the halted Falcons and needs no sysmem DMA.
  * Bound both the initial idle wait and the scrub itself; never replay a trigger
- * after a timeout or accept the reset DONE bit as proof of range coverage. */
+ * after a timeout or accept the reset DONE bit as proof of range coverage.
+ *
+ * 30 s, not 5 s: measured scrub of the full 80 GiB takes ~0.2 s while the HBM
+ * is at its normal P-state, but a card whose HBM is power-gated (or a slower
+ * FB partition) can take far longer, and a timeout here aborts ECC
+ * initialization for that boot. Derived from the gpu-unlock 3.0 fix validated
+ * on 10x CMP 170HX at 1728 MHz (2026-12-04). */
 static int wait_fb_scrub(struct device *dev, void __iomem *bar, const u32 *end)
 {
-	ktime_t deadline = ktime_add_us(ktime_get(), 5000000);
+	ktime_t deadline = ktime_add_us(ktime_get(), 30000000);
 	u32 status, last = 0;
 	unsigned int progress, next_progress = 0;
 	int ret;

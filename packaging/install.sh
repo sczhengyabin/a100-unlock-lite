@@ -205,8 +205,25 @@ if [ "${WITH_FIRMWARE}" -eq 1 ]; then
 		need "firmware/${blob} was not produced" test -s "${ASSETS}/${blob}"
 	done
 	run make install-firmware ASSETS="${ASSETS}"
-elif [ ! -d "${FWDIR}" ]; then
-	warn "--no-firmware, but ${FWDIR} is not populated: the module will fail its request_firmware() calls"
+else
+	# The module requests a fixed path compiled into recipes.h; firmware
+	# staged under any other name is invisible to request_firmware(). The
+	# version in the path is the blob-source version (NV_VERSION), not the
+	# runtime driver version, so "firmware from 615 installed by hand" and
+	# "module asking for 610" can be correct at the same time -- but only
+	# if the files sit under the name the module asks for. Check every
+	# blob the module declares: a half-populated directory must fail the
+	# install, not the first cold boot. (Measured failure: firmware copied
+	# to a different version directory passed the old directory-exists
+	# check; ten cards then failed request_firmware with -ENOENT.)
+	local_missing=""
+	for blob in gsp_tu10x.bin gsp_boot_ga100.bin gsp_boot_desc_ga100.bin \
+		booter_load_ga100.bin falcon_loader.bin; do
+		# Under --dry-run the report is advisory, matching the WITH_FIRMWARE
+		# branch above: a machine staged by hand may not have the blobs yet
+		# and the plan should still print.
+		need "--no-firmware, but ${FWDIR}/${blob} is missing or empty; the module requests a100-unlock/${NV_VERSION}/<name> (compiled into recipes.h), so stage the blobs under that directory name" test -s "${FWDIR}/${blob}"
+	done
 fi
 
 # ------------------------------------------------- 4. modprobe / initramfs glue
@@ -318,6 +335,42 @@ rebuild_initramfs() {
 REBUILD_STATUS=0
 if [ "${WITH_INITRAMFS}" -eq 1 ]; then
 	rebuild_initramfs || REBUILD_STATUS=$?
+	# The module loads from the initramfs (init-top, before udev coldplugs
+	# PCI), and request_firmware() runs there too -- on a machine whose root
+	# filesystem comes up late (LVM, dm-crypt), /usr/lib/firmware is not
+	# readable at that point, so the blobs MUST be inside the image. The
+	# modules.d drop-in makes the image builder copy them, but only when
+	# they are on disk during THIS rebuild: firmware staged after an earlier
+	# rebuild leaves the image with the module but not its blobs. Measured
+	# on 5.15.0-190 LVM: module at 6.5 s, root fs at 10.7 s, all ten cards
+	# failed with -ENOENT until the image was rebuilt with firmware present.
+	# The builder logs no warning for this (modinfo -F firmware is checked
+	# only via manual_add_modules, and force_load goes through it), so the
+	# only reliable check is to look into the built image. The listing tool
+	# follows the rebuild tool: lsinitramfs for initramfs-tools only.
+	if command -v lsinitramfs >/dev/null 2>&1 && command -v update-initramfs >/dev/null 2>&1 \
+		&& [ ! -e /usr/bin/dracut ]; then
+		INITRD_FW=0
+		# Capture once, then match per blob: a `lsinitramfs | grep -q`
+		# pipeline under pipefail reports the producer's SIGPIPE (141),
+		# not grep's match, so "present" would read as "absent" -- the
+		# trap AGENTS.md §8 warns about.
+		out=$(lsinitramfs "/boot/initrd.img-$(uname -r)" 2>/dev/null || true)
+		while IFS= read -r line; do
+			# shellcheck disable=SC2194 -- case patterns on one line; a
+			# trailing-| line continuation inside case is not portable.
+			case "$line" in *a100-unlock/*/gsp_tu10x.bin|*a100-unlock/*/gsp_boot_ga100.bin|*a100-unlock/*/gsp_boot_desc_ga100.bin|*a100-unlock/*/booter_load_ga100.bin)
+				INITRD_FW=$((INITRD_FW+1))
+				;;
+			esac
+		done <<< "$out"
+		if [ "${INITRD_FW}" -lt 4 ]; then
+			warn "only ${INITRD_FW}/4 GA100 firmware blobs are inside the initramfs"
+			warn "the module loads from the image before the root fs is up; if the blobs are missing it fails request_firmware() with -ENOENT and the unlock silently never runs"
+			warn "fix: stage firmware under ${FWDIR}, then re-run: update-initramfs -u -k $(uname -r)"
+			REBUILD_STATUS=1
+		fi
+	fi
 fi
 
 # ---------------------------------------------------------------- 7. next steps

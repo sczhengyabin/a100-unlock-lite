@@ -11,7 +11,19 @@ struct device;
 /* Firmware blobs live in a directory of their own, which is what the image
  * hooks copy into the initramfs (see packaging/boot/dracut.conf) and what
  * MODULE_FIRMWARE() in firmware.c declares. The GA100 GSP image keeps
- * NVIDIA's own file name: GA100 shares the TU10x GSP-RM image. */
+ * NVIDIA's own file name: GA100 shares the TU10x GSP-RM image.
+ *
+ * The version in these paths is the BLOB-SOURCE version (NV_VERSION, the
+ * NVIDIA installer the blobs were extracted from), not the runtime driver
+ * version. The two may legitimately differ: blobs extracted from a 615
+ * installer staged under the 610.43.03 directory name work, because the
+ * request path is compiled in and the loader does not check that the
+ * directory name matches the blob's internal version. Keep packaging's
+ * NV_VERSION, firmware/extract.py's VERSION and these strings in sync, and
+ * stage hand-copied blobs under THIS directory name -- not under "the
+ * version of the driver you run". (Measured: 615.71.09 blobs under the
+ * 610.43.03 name, transaction 66/66 and ECC scrub 100% on 10x CMP 170HX,
+ * 2026-12-04.) */
 #define GU_FW_GSP_GA100    "a100-unlock/610.43.03/gsp_tu10x.bin"
 #define GU_FW_BOOT_GA100   "a100-unlock/610.43.03/gsp_boot_ga100.bin"
 #define GU_FW_DESC_GA100   "a100-unlock/610.43.03/gsp_boot_desc_ga100.bin"
