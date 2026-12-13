@@ -1816,64 +1816,68 @@ int a100_unlock_run(const struct gu_device *device, const struct a100_unlock_sha
 	if (!ret)
 		ret = unlock_transaction_preos(work);
 	if (!ret && work->family->ecc) {
-		bool requested = false;
-
-		ret = gu_ecc_read_mode(&pdev->dev, work->bar, work->bar_len,
-				       work->family->ecc, &requested);
-		if (ret) {
-			/*
-			 * Three outcomes, kept distinct on purpose (M4):
-			 *  -ENOENT      the board has no EEN object, i.e. it
-			 *              declines ECC. That is a policy decision and
-			 *              ecc=2 is allowed to override it.
-			 *  -EOPNOTSUPP  the silicon subrevision is below the
-			 *              recipe's minimum (poison ECO). This is a
-			 *              hardware prerequisite; forcing the ECC
-			 *              writes here is how a part gets programmed
-			 *              against its own mask, so ecc=2 must NOT
-			 *              override it.
-			 *  anything else  InfoROM/carveout could not be read;
-			 *              we do not know what the board wants, so we
-			 *              do not guess either.
-			 * ecc=1 (auto) never writes ECC after a refusal.
-			 */
-			bool declined = ret == -ENOENT;
-
-			if (work->ecc_forced && declined) {
-				dev_warn(&pdev->dev,
-					 "a100_unlock: ECC forced despite the board declining it (%d)\n",
-					 ret);
-				work->ecc_enabled = true;
-			} else if (work->ecc_forced) {
-				dev_err(&pdev->dev,
-					"a100_unlock: ECC refused (%d): the silicon/InfoROM prerequisite failed and ecc=2 cannot override it\n",
-					ret);
-				work->ecc_enabled = false;
-			} else {
-				dev_warn(&pdev->dev,
-					 "a100_unlock: ECC skipped (%d); rerun with ecc=2 to force\n",
-					 ret);
-				work->ecc_enabled = false;
-			}
-			ret = 0;
+		if (gu_ecc_hw_active(&pdev->dev, work->bar, work->bar_len)) {
+			work->ecc_enabled = false;
 		} else {
-			work->ecc_enabled = requested || work->ecc_forced;
-			/*
-			 * A successful read still has three outcomes, and only one
-			 * of them writes the ECC table. The board asking for ECC is
-			 * the normal one; an absent/disabled EEN that ecc=2
-			 * overrides must say so, and a board that simply does not
-			 * ask for it must be as visible as the refused case above
-			 * - otherwise "ECC enabled" and "ECC silently off" look
-			 * identical in dmesg, which docs/VALIDATION.md §4 uses as
-			 * its pass criterion.
-			 */
-			if (work->ecc_enabled && !requested)
-				dev_warn(&pdev->dev,
-					 "a100_unlock: ECC forced although the board does not ask for it\n");
-			else if (!work->ecc_enabled)
-				dev_warn(&pdev->dev,
-					 "a100_unlock: ECC skipped: the board does not ask for it; rerun with ecc=2 to force\n");
+			bool requested = false;
+
+			ret = gu_ecc_read_mode(&pdev->dev, work->bar, work->bar_len,
+					       work->family->ecc, &requested);
+			if (ret) {
+				/*
+				 * Three outcomes, kept distinct on purpose (M4):
+				 *  -ENOENT      the board has no EEN object, i.e. it
+				 *              declines ECC. That is a policy decision and
+				 *              ecc=2 is allowed to override it.
+				 *  -EOPNOTSUPP  the silicon subrevision is below the
+				 *              recipe's minimum (poison ECO). This is a
+				 *              hardware prerequisite; forcing the ECC
+				 *              writes here is how a part gets programmed
+				 *              against its own mask, so ecc=2 must NOT
+				 *              override it.
+				 *  anything else  InfoROM/carveout could not be read;
+				 *              we do not know what the board wants, so we
+				 *              do not guess either.
+				 * ecc=1 (auto) never writes ECC after a refusal.
+				 */
+				bool declined = ret == -ENOENT;
+
+				if (work->ecc_forced && declined) {
+					dev_warn(&pdev->dev,
+						 "a100_unlock: ECC forced despite the board declining it (%d)\n",
+						 ret);
+					work->ecc_enabled = true;
+				} else if (work->ecc_forced) {
+					dev_err(&pdev->dev,
+						"a100_unlock: ECC refused (%d): the silicon/InfoROM prerequisite failed and ecc=2 cannot override it\n",
+						ret);
+					work->ecc_enabled = false;
+				} else {
+					dev_warn(&pdev->dev,
+						 "a100_unlock: ECC skipped (%d); rerun with ecc=2 to force\n",
+						 ret);
+					work->ecc_enabled = false;
+				}
+				ret = 0;
+			} else {
+				work->ecc_enabled = requested || work->ecc_forced;
+				/*
+				 * A successful read still has three outcomes, and only one
+				 * of them writes the ECC table. The board asking for ECC is
+				 * the normal one; an absent/disabled EEN that ecc=2
+				 * overrides must say so, and a board that simply does not
+				 * ask for it must be as visible as the refused case above
+				 * - otherwise "ECC enabled" and "ECC silently off" look
+				 * identical in dmesg, which docs/VALIDATION.md §4 uses as
+				 * its pass criterion.
+				 */
+				if (work->ecc_enabled && !requested)
+					dev_warn(&pdev->dev,
+						 "a100_unlock: ECC forced although the board does not ask for it\n");
+				else if (!work->ecc_enabled)
+					dev_warn(&pdev->dev,
+						 "a100_unlock: ECC skipped: the board does not ask for it; rerun with ecc=2 to force\n");
+			}
 		}
 	}
 	if (!ret) {

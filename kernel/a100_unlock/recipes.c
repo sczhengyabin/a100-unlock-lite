@@ -112,53 +112,27 @@ static const struct gu_reg_write p2p_privileged[] = {
 	GU_WRITE(GU_P2P_TRAP_ACTION_OFFSET, 0x11),
 };
 
-/* cmpunlocker 2d10f891, sec2-postbl-plm-ss-cfg.patch, plmTable, then the
- * PLMs pcie-gen2.patch and ecc-enable.patch open. Ordinary configuration
- * follows here. cmpunlocker carries on when the later PLMs do not read back,
- * so they are optional here. PCIe retraining and BAR1 resize have their own
- * sequences in gpu-unlock and are deliberately not part of this module.
- */
+/* Minimal GA100 privileged table:
+ *  - FBPA config/PLL PLMs so the runtime layer can adjust HBM clock NDIV and
+ *    refresh after handover;
+ *  - optional per-GPC SM-RECONFIG overrides (dropped in place when
+ *    sm_reconfig=0);
+ *  - WPR1 teardown so every following Booter launch sees WPR1 down.
+ * Legacy cmpunlocker host PLMs (XVE/XP3G for PCIe relink/BAR1 resize,
+ * OPT_BLOCK/FBPA_PLM/FEAT_ECC_PLM for host-side geometry/ECC patches,
+ * WPR/VPR/MMU_LOCK PLMs, and PJTAG) are intentionally omitted: selectors,
+ * SM-RECONFIG, P2P, and ECC all execute at SEC2 Level 3 and do not need
+ * host-side PLM openings; MMU_LOCK must stay locked by VBIOS devinit for
+ * the GA100 row-remapper reservation. */
 static const struct gu_reg_write ga100_privileged[] = {
-	GU_WRITE(GU_FBPA_PLM_OFFSET, 0xffffffff),
-	GU_WRITE(GU_WPR_PLM_OFFSET, 0xffffffff),
-	GU_WRITE(GU_XVE_PLM_OFFSET, 0xffffffff),
-	GU_WRITE(GU_XVE_B_PLM_OFFSET, 0xffffffff),
-	GU_WRITE(GU_XVE_C_PLM_OFFSET, 0xffffffff),
-	GU_WRITE(GU_FEAT2_PLM_OFFSET, 0xffffffff),
-	GU_WRITE(GU_OPT_PLM_OFFSET, 0xffffffff),
-	GU_WRITE(GU_RECONFIG_PLM_OFFSET, 0xffffffff),
-	GU_WRITE(GU_PJTAG_PLM_OFFSET, 0xffffffff),
-	GU_WRITE(GU_PJTAG_SEC_PLM_OFFSET, 0xffffffff),
-	GU_OPTIONAL(GU_XP3G_PLM(0),          	0xffffffff),
-	GU_OPTIONAL(GU_XP3G_PLM(1),          	0xffffffff),
-	GU_OPTIONAL(GU_XP3G_PLM(2),          	0xffffffff),
-	GU_OPTIONAL(GU_XP3G_PLM(3),          	0xffffffff),
-	GU_OPTIONAL(GU_XVE_D_PLM(0),         	0xffffffff),
-	GU_OPTIONAL(GU_XVE_D_PLM(1),         	0xffffffff),
-	GU_OPTIONAL(GU_XVE_D_PLM(2),         	0xffffffff),
-	GU_OPTIONAL(GU_OPT_BLOCK_PLM(0xd0),  	0xffffffff),
-	GU_OPTIONAL(GU_OPT_BLOCK_PLM(0xd4),  	0xffffffff),
-	GU_OPTIONAL(GU_OPT_BLOCK_PLM(0xdc),  	0xffffffff),
-	GU_OPTIONAL(GU_OPT_BLOCK_PLM(0xe0),  	0xffffffff),
-	GU_OPTIONAL(GU_OPT_BLOCK_PLM(0xe4),  	0xffffffff),
-	GU_OPTIONAL(GU_OPT_BLOCK_PLM(0xe8),  	0xffffffff),
-	GU_OPTIONAL(GU_OPT_BLOCK_PLM(0xec),  	0xffffffff),
-	GU_OPTIONAL(GU_OPT_BLOCK_PLM(0xf0),  	0xffffffff),
-	GU_OPTIONAL(GU_OPT_BLOCK_PLM(0xf4),  	0xffffffff),
-	GU_OPTIONAL(GU_FEAT_ECC_PLM_OFFSET,  	0xffffffff),
-	GU_OPTIONAL(GU_MMU_LOCK_CFG_PLM_OFFSET,	0xffffffff),
-	GU_OPTIONAL(GU_WPR_PLM_C0_OFFSET,    	0xffffffff),
-	GU_OPTIONAL(GU_WPR_PLM_D0_OFFSET,    	0xffffffff),
 	GU_WRITE(GU_FBPA_CONFIG_PLM_OFFSET, 0xffffffff),
 	GU_WRITE(GU_FBPA_HBMPLL_PLM_OFFSET, 0xffffffff),
 	/* FBPA PLL1/PLL2 permissions, so the runtime layer can reach the HBM
-	 * clock NDIV registers after the handover. Not in gpu-unlock's GA100
-	 * table, which has no runtime clock work: optional, because a part that
-	 * has them fused off must not fail the transaction. */
+	 * clock NDIV registers after the handover. Optional, because a part
+	 * that has them fused off must not fail the transaction. */
 	GU_OPTIONAL(GU_FBPA_PLL1_PLM_OFFSET, 0xffffffff),
 	GU_OPTIONAL(GU_FBPA_PLL2_PLM_OFFSET, 0xffffffff),
-	/* SM-RECONFIG, cmpunlocker sec2-postbl-plm-ss-cfg.patch. Idempotent and
-	 * harmless: kept so the card is left in the state cmpunlocker produces. */
+	/* SM-RECONFIG, cmpunlocker sec2-postbl-plm-ss-cfg.patch. */
 	GU_OPTIONAL(GU_SM_RECONFIG_OVR(0), 0x000000ff),
 	GU_OPTIONAL(GU_SM_RECONFIG_OVR(1), 0x000000ff),
 	GU_OPTIONAL(GU_SM_RECONFIG_OVR(2), 0x000000ff),
@@ -204,30 +178,10 @@ static const struct gu_ecc_recipe ga100_ecc = {
 	.enabled = GU_WRITE_TABLE(ga100_ecc_enable),
 };
 
-/* Close temporary host permissions after the last dependent host write.
- * All-ones PLMs legitimately look absent to the host, so locks are optional. */
-#define GU_HOST_LOCK_OPEN(plm) GU_OPTIONAL_RMW(plm, 0, ~GU_PLM_HOST_WRITE)
-
-/* Post-FLR values measured on CMP 170HX. WPR1 is restored by SEC2; WPR2
- * is disabled by the last payload slot. These ranges use separate gates.
- * The list deliberately omits 0x9a0168 (FBPA config/status PLM) and 0x9a3c7c
- * (HBMPLL PLM): the runtime layer writes the memory-clock and HBM-idle NDIV
- * through them after the handover, so both stay open to the host. */
-static const struct gu_reg_write ga100_handover[] = {
-	GU_OPTIONAL(GU_WPR_ADDR_HI_08_OFFSET,   0x00000000),
-	GU_OPTIONAL(GU_WPR_ADDR_LO_04_OFFSET,   0x1ffff000),
-	GU_OPTIONAL(GU_MMU_LOCK_ADDR_HI_OFFSET, 0x00000000),
-	GU_OPTIONAL(GU_MMU_LOCK_ADDR_LO_OFFSET, 0x1ffffff0),
-	GU_OPTIONAL(GU_WPR_CTL_0C_OFFSET,       0x00000028),
-	GU_HOST_LOCK_OPEN(GU_FBPA_PLM_OFFSET),
-	GU_HOST_LOCK_OPEN(GU_XVE_PLM_OFFSET),
-	GU_HOST_LOCK_OPEN(GU_OPT_BLOCK_PLM(0xd0)),
-	GU_HOST_LOCK_OPEN(GU_OPT_BLOCK_PLM(0xdc)),
-	GU_HOST_LOCK_OPEN(GU_WPR_PLM_C0_OFFSET),
-	GU_HOST_LOCK_OPEN(GU_WPR_PLM_D0_OFFSET),
-	GU_HOST_LOCK_OPEN(GU_MMU_LOCK_CFG_PLM_OFFSET),
-	GU_HOST_LOCK_OPEN(GU_WPR_PLM_OFFSET),
-};
+/* No host handover table is needed on GA100: only the runtime HBM/FBPA PLL
+ * PLMs (0x9a0168, 0x9a3c7c..84) are opened, and they intentionally stay open
+ * for the runtime layer. WPR1 is restored by SEC2, WPR2 is disabled by the
+ * final payload slot, and VBIOS devinit's VPR/MMU_LOCK state is never touched. */
 
 static const struct gu_booter sec2_ga100 = {
 	.file = GU_FW_BOOTER_GA100,
@@ -268,13 +222,14 @@ static const struct gu_fuse_layout ga100_fuse = {
 
 /* The single recipe of this module: A100 80GB PCIe.
  *  - selectors carry SS0/SS1 (FP64 and full rate);
- *  - privileged is the full GA100 PLM table plus WPR1 down and SM_RECONFIG;
+ *  - privileged opens only the runtime HBM/FBPA PLL PLMs plus optional
+ *    SM_RECONFIG and WPR1 teardown;
  *  - p2p adds the mailbox permissions and trap 30, verified host side;
- *  - ecc is the 11-write enable block, gated by the module parameter and by
- *    the InfoROM EEN object plus the silicon subrevision;
- *  - link_speed stays 0: no relink and no BAR1 resize in this module.
- * gpu-unlock's separate "A100 80GB PCIe" HBM-access family is covered here,
- * because this table is a superset of it. */
+ *  - ecc is the 11-write enable block, skipped automatically when hardware
+ *    fuses + devinit have already enabled ECC and row remapper;
+ *  - handover is empty (no temporary host PLMs or VPR/MMU_LOCK ranges are
+ *    modified);
+ *  - link_speed stays 0: no relink and no BAR1 resize in this module. */
 static const struct gu_family ga100_a100 = {
 	.ecc = &ga100_ecc,
 	.name = "GA100 A100 80GB PCIe",
@@ -283,7 +238,7 @@ static const struct gu_family ga100_a100 = {
 	.selectors = GU_WRITE_TABLE(ampere_selectors),
 	.privileged = GU_WRITE_TABLE(ga100_privileged),
 	.p2p = true,
-	.handover = GU_WRITE_TABLE(ga100_handover),
+	.handover = { },
 	.link_speed = 0,
 	.fw = &ga100_fw,
 	.booter = &sec2_ga100,

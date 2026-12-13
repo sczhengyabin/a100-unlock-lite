@@ -120,6 +120,37 @@ int gu_ecc_read_mode(struct device *dev, void __iomem *bar, resource_size_t len,
 	return 0;
 }
 
+bool gu_ecc_hw_active(struct device *dev, void __iomem *bar, resource_size_t len)
+{
+	u32 opt_ecc, opt_remap, control, hbm;
+	bool active;
+
+	if (!bar || len < GU_FBPA_HBM_CFG0_OFFSET + 4)
+		return false;
+	opt_ecc = readl(bar + GU_OPT_ECC_EN_OFFSET);
+	opt_remap = readl(bar + GU_OPT_ROW_REMAPPER_EN_OFFSET);
+	control = readl(bar + GU_FBPA_ECC_CONTROL_OFFSET);
+	hbm = readl(bar + GU_FBPA_HBM_CFG0_OFFSET);
+	if (inaccessible(opt_ecc) || inaccessible(opt_remap) ||
+	    inaccessible(control) || inaccessible(hbm)) {
+		dev_warn(dev,
+			 "a100_unlock: cannot probe hardware ECC fuses (opt_ecc=%#x opt_remap=%#x control=%#x hbm=%#x); keeping software ECC path\n",
+			 opt_ecc, opt_remap, control, hbm);
+		return false;
+	}
+	active = (opt_ecc & 1u) && (opt_remap & 1u) &&
+		 (control & (1u << 6)) && (hbm & (1u << 9));
+	if (active)
+		dev_info(dev,
+			 "a100_unlock: hardware ECC and row remapper already active (opt_ecc=%#x opt_remap=%#x control=%#x hbm=%#x); skipping software ECC\n",
+			 opt_ecc, opt_remap, control, hbm);
+	else
+		dev_info(dev,
+			 "a100_unlock: hardware ECC/row remapper not fused active (opt_ecc=%#x opt_remap=%#x control=%#x hbm=%#x); using software ECC path\n",
+			 opt_ecc, opt_remap, control, hbm);
+	return active;
+}
+
 static int scrub_read(struct device *dev, void __iomem *bar, u32 offset, u32 *value)
 {
 	*value = readl(bar + offset);

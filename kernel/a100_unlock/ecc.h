@@ -22,6 +22,12 @@ int gu_ecc_decode(const u8 *een, size_t size, bool *enabled);
 int gu_ecc_read_mode(struct device *dev, void __iomem *bar, resource_size_t len,
 		     const struct gu_ecc_recipe *recipe, bool *enabled);
 
+/* True when hardware fuses (OPT_ECC_EN + OPT_ROW_REMAPPER_EN) and VBIOS
+ * devinit have already enabled sideband HBM ECC on this card, so the software
+ * ECC register recipe and NISO scrub should be skipped. Returns false (fail
+ * safe to the caller's normal ECC policy) if any register is unreadable. */
+bool gu_ecc_hw_active(struct device *dev, void __iomem *bar, resource_size_t len);
+
 /* Caller must quiesce firmware and retire its framebuffer state first.
  * Scrub the final memory range when ECC is enabled; never retry a trigger. */
 int gu_ecc_scrub(struct device *dev, void __iomem *bar, resource_size_t len,

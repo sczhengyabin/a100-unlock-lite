@@ -17,7 +17,7 @@
 | PCIe P2P | `p2p`（仅内核命令行，sysfs 只读） | 8 | `p2p_privileged[]` |
 | SM-RECONFIG（TPC 使能覆盖） | `sm_reconfig`（仅内核命令行，sysfs 只读） | 8 | `ga100_privileged[]`（表内一组） |
 | HBM/L2 ECC | `ecc`（仅内核命令行，sysfs 只读） | 11 | `ga100_ecc_enable[]` |
-| Privileged PLM + 交接 | 无条件 | 45 + 13 | `ga100_privileged[]` / `ga100_handover[]` |
+| Privileged PLM + 交接 | 无条件 | 14 + 0（`sm_reconfig=0` 时 6 + 0） | `ga100_privileged[]` / 空 handover |
 | 运行期内存时钟 | `a100_mclk_ndiv` 等（sysfs 可写） | — | host 侧直写，见 §5 |
 
 "仅内核命令行，sysfs 只读"= `module_param(..., 0444)`：这四个只在模块 init 时读一次，
@@ -80,8 +80,8 @@ host 侧回读 `0x821030` 是**唯一的成功判据**，日志为
 | 取值 | 行为 |
 |---|---|
 | `0` | 完全不写 ECC 表 |
-| `1`（默认，auto） | 板卡自述开启才写；任何拒绝都只 `dev_warn` 跳过，整笔事务继续 |
-| `2`（force） | **只能覆盖"板卡自述关闭/没有 EEN"**（`-ENOENT`）这一类；subrevision 不足（`-EOPNOTSUPP`）与 InfoROM 读不到（`-EIO`）属于硬件前置失败，`ecc=2` 也不会写 |
+| `1`（默认，auto） | 先检测硬件熔丝 ECC 是否已生效（`OPT_ECC_EN 0x820228` bit0=1 且 `OPT_ROW_REMAPPER_EN 0x82102c` bit0=1 且 `FBPA_ECC_CONTROL 0x9a0470` bit6=1 且 `FBPA_HBM_CFG0 0x9a1004` bit9=1），已生效则跳过软件 ECC 与 scrub；否则板卡自述开启才写，任何拒绝只 `dev_warn` 跳过 |
+| `2`（force） | 同样先检测硬件熔丝 ECC + Row Remapper 是否已生效，已生效则自动跳过软件 ECC 与 scrub；未生效时强制走软件 ECC（仅覆盖"板卡自述关闭/没有 EEN"`-ENOENT`，不覆盖硅片 subrevision 不足 `-EOPNOTSUPP` 或 InfoROM 读失败 `-EIO`） |
 
 | # | 地址 | 值 | 掩码 | 阶段 | 前置 | 校验方式 |
 |---|------|-----|------|------|------|----------|
@@ -113,30 +113,24 @@ host 侧回读 `0x821030` 是**唯一的成功判据**，日志为
   进度与异常都有独立日志：`a100_unlock: scrubbing %llu bytes of framebuffer`、
   `scrub progress=…`、`scrub coverage mismatch`、`scrub … timeout`。
 
-## 4. Privileged PLM 表与交接（无条件）
+## 4. Privileged 表与交接（最小集合）
 
-`ga100_privileged[]` 共 **45** 条（`GU_WRITE` 必须回读命中，`GU_OPTIONAL` 允许"看起来不存在"）。
-完整表很长，这里列出结构与实际地址：
+`ga100_privileged[]` 共 **14** 条（`sm_reconfig=0` 时 6 条；`GU_WRITE` 必须回读命中，`GU_OPTIONAL` 允许"看起来不存在"）：
 
 | 组 | 地址 / 宏 | 值 | 类型 | 说明 |
 |----|-----------|-----|------|------|
-| 根 PLM | `0x9a0148` FBPA / `0x1fa7c4` WPR / `0x88ff4` XVE / `0x88ff8` XVE_C | `0xffffffff` | 必选 | 打开 FBPA、WPR、XVE 主机写权限 |
-| 根 PLM | `0x88ab4` XVE_B | `0xffffffff` | 必选 | |
-| 根 PLM | `0x823b00` FEAT2 / `0x8200fc` OPT / `0x8200d8` RECONFIG | `0xffffffff` | 必选 | feature override 与 option 块 |
-| 调试口 | `0xc840` PJTAG / `0xc848` PJTAG_SEC | `0xffffffff` | 必选 | |
-| 分块 | `XP3G_PLM(0..3)`、`XVE_D_PLM(0..2)`、`OPT_BLOCK_PLM(0xd0..0xf4 奇数步)` | `0xffffffff` | 可选 | 缺失不算失败，沿用 cmpunlocker 的容错 |
-| ECC/MMU | `FEAT_ECC_PLM`、`0x1fa7c8` MMU_LOCK_CFG、`WPR_PLM_C0`、`WPR_PLM_D0` | `0xffffffff` | 可选 | |
 | FBPA | `0x9a0168` FBPA_CONFIG_PLM / `0x9a3c7c` FBPA_HBMPLL_PLM | `0xffffffff` | 必选 | **运行期依赖**：mclk/idle 要通过它们写 NDIV 与 refresh |
 | FBPA | `FBPA_PLL1_PLM`、`FBPA_PLL2_PLM` | `0xffffffff` | 可选 | 供运行期访问 HBM clock NDIV；该 bin 被 fuse 掉时不能拖垮事务 |
-| SM-RECONFIG | `SM_RECONFIG_OVR(0..7)` | `0x000000ff` | 可选 | 受 `sm_reconfig` 控制（默认写）：8 个 GPC 各一个 TPC 使能覆盖，效果是**最后 4 个 SM 单元**（实测见下）。原地剔除，不改变它在表里相对 WPR1 的位置 |
+| SM-RECONFIG | `SM_RECONFIG_OVR(0..7)` | `0x000000ff` | 可选 | 受 `sm_reconfig` 控制（默认写）：8 个 GPC 各一个 TPC 使能覆盖。原地剔除，不改变它在表里相对 WPR1 的位置 |
 | WPR1 | `0x1fa820` WPR1_HI ← `0`，`0x1fa81c` WPR1_LO ← `0x1ffffe00` | — | 必选 | **表尾**：后续每次 Booter launch 都要求 WPR1 放下 |
 
-**怎么核对 `sm_reconfig`（实测）**：每条成功写入都会打 `a100_unlock: pass=n/M`，`M` 是本次
-事务的总写入条数（`pass=M/M` 即最后一条）。但**不要用 `M` 差 8 当判据**——ECC 开启时配置
-前缀会向上取整到一次 launch 的槽位边界（5 条），所以这张卡上实测 `sm_reconfig=0` 是
-`M=61`，`=1` 按同一算法是 66，只差 5；只有 ECC 关闭（无取整）时差值才是 8。
+**为什么裁掉了旧 `cmpunlocker` 的 30 条 host PLM 与整个 `ga100_handover[]`**：
 
-可靠的判据是看地址：
+- `selectors`、`SM_RECONFIG`、`p2p`、`ecc` 全部由 SEC2 Booter 在 L3 直接写入，不需要向 host 打开 `XVE`/`XP3G`（PCIe 重训练/BAR1）、`OPT_BLOCK`/`FBPA_PLM`/`FEAT_ECC_PLM`（host 侧几何/ECC 补丁）、`PJTAG` 或 `WPR`/`VPR`/`MMU_LOCK` PLM。
+- 不再触碰 `MMU_LOCK_ADDR_HI/LO`（`0x1fa830/0x1fa82c`）及其 PLM（`0x1fa7c8`），保留 VBIOS devinit 为 GA100 Row Remapper 锁住的顶部 20 MiB 保留洞（避免 `nvidia-open` GSP Booter Load 报 `0x57`）。
+- 唯一保留打开的 host PLM 是运行期层需要的 `0x9a0168` 与 `0x9a3c7c..84`，因此交接表 `handover` 为空（0 条 host 写）。
+
+**怎么核对 `sm_reconfig`**：每条成功写入都会打 `a100_unlock: pass=n/M`，`M` 是本次事务的总写入条数。可靠判据是看地址：
 
 ```sh
 sudo dmesg | grep "pass=" | grep -cE "target=0x820a4|target=0x820a5"
@@ -158,24 +152,6 @@ l.cuDeviceGet(c.byref(d),0); v=c.c_int(); l.cuDeviceGetAttribute(c.byref(v),0x10
 转换卡的熔丝自己定了一个下限，这个开关在它之上补最后 4 个，所以读数既不是 108 也不是 128。
 `sm_reconfig=0` 时的读数**本仓库还没有记录**——要做这个对照需要改配置后冷启动，
 拿到 118 才算把"4 个"钉死。
-
-交接表 `ga100_handover[]` 共 13 条：先复位 WPR/MMU-lock 范围
-（`0x1fa808←0`、`0x1fa804←0x1ffff000`、MMU_LOCK_ADDR_HI/LO、`0x1fa80c←0x28`），
-再用 `GU_HOST_LOCK_OPEN(plm)` 即 `GU_OPTIONAL_RMW(plm, 0, ~GU_PLM_HOST_WRITE)` 收回临时打开的
-host 写权限（FBPA、XVE、`OPT_BLOCK_PLM(0xd0/0xdc)`、WPR_PLM_C0/D0、MMU_LOCK_CFG、WPR）。
-
-**为什么这样写**：
-
-- 表内容取自 cmpunlocker `2d10f891` 的 `sec2-postbl-plm-ss-cfg.patch` 的 plmTable，再补
-  `pcie-gen2.patch`、`ecc-enable.patch` 涉及的 PLM。cmpunlocker 在这些后续 PLM 回读不到时也
-  继续跑，所以这里同样标为 optional。
-- **表里没有 `WPR_CFG_PLM`，也没有 `FEAT_PLM`**：GA100 的 selector / ECC override 都在 L3 由
-  SEC2 payload 写，不需要向 host 打开 feature PLM。多开一个 PLM 只会扩大攻击面并让 handover
-  多做无用功。
-- PCIe retraining 与 BAR1 resize 在 gpu-unlock 里各有独立序列，本模块**故意不包含**。
-- handover **刻意不锁** `0x9a0168`（FBPA config/status PLM）和 `0x9a3c7c`（HBMPLL PLM）：
-  运行期层要在那之后继续通过它们写内存时钟与 idle NDIV。全 1 的 PLM 对 host 本来就读作"缺失"，
-  所以所有 lock 都用 optional 形式。
 
 ## 5. 运行期：HBM 内存时钟与 idle governor
 
